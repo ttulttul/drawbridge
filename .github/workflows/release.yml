@@ -1,0 +1,72 @@
+name: Release Drawbridge
+
+# Publish the latest main after the version workflow records a merge, or on demand.
+# The version commit is pushed with GITHUB_TOKEN, which starts no push workflows,
+# so this follows the version workflow instead of watching main.
+on:
+  workflow_run:
+    workflows: [Version Drawbridge]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drawbridge-release
+  queue: max
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    name: Build, verify and publish
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Read the version and skip one already released
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(plutil -extract version raw -expect string Extension/manifest.json)"
+          node Scripts/version.mjs check
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+             git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "Drawbridge $tag is already released."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify and package with synthetic logins and temporary profiles
+        if: steps.version.outputs.exists == 'false'
+        run: make verify
+      - name: Publish the release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          [[ "$(plutil -extract CFBundleShortVersionString raw \
+            dist/Drawbridge/Drawbridge.app/Contents/Info.plist)" == "$VERSION" ]]
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Built from \`$(git rev-parse HEAD)\` by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+
+          The app is ad-hoc signed and not notarized. Check \`Drawbridge.zip\` against
+          \`Drawbridge.zip.sha256\`, then open \`Start Here.txt\` in the unzipped folder.
+          EOF
+          gh release create "$TAG" dist/Drawbridge.zip dist/Drawbridge.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" \
+            --title "Drawbridge $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --generate-notes
