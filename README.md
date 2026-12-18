@@ -116,6 +116,15 @@ The [version workflow](.github/workflows/version.yml) needs permission to push t
 If a push fails, rerun that merged PR's workflow. Each automated version commit records
 the merge it counted. Run `make test-version` to exercise these rules in temporary repositories.
 
+## Releases
+
+After the version workflow finishes, the [release workflow](.github/workflows/release.yml)
+checks out the latest `main`, runs `make verify` and publishes `Drawbridge.zip` with its
+SHA-256 file as GitHub release `v<version>`. It skips a version that already has a release
+or tag. If several merges land close together, it releases only the newest version. To
+publish by hand, run the workflow from the Actions tab. Release builds are ad-hoc signed and
+not notarized.
+
 ## If nothing fills
 
 - A brief **!** on the toolbar means the page, form, document or native host was unavailable.
