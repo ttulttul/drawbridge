@@ -15,8 +15,14 @@ struct Fixture {
         guard request.origin.value == "https://login.example.test" else { exit(3) }
         let trusted = (try? Trust.requireChrome()) != nil
         try Data((trusted ? "chrome" : "testing").utf8).write(to: marker, options: .atomic)
-        for _ in 0..<500 {
+        // Window creation and navigation happen while the test is holding the reply.
+        // The credential clock only starts when the test requests a response.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline {
+            try NativeMessage.requireOpenPort()
             if let command = try? String(contentsOf: release, encoding: .utf8) {
+                guard ["send", "expire", "cancel"].contains(command) else { exit(5) }
+                try FileManager.default.removeItem(at: release)
                 guard command != "cancel" else { return try NativeMessage.write(nil) }
                 let issued = Date().addingTimeInterval(command == "expire" ? -5 : 0)
                 let login = Credential(username: "dev@example.test", password: "fixture-only!")

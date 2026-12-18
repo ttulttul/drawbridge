@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -34,6 +34,8 @@ const child = spawn(chrome, [
   "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "about:blank",
 ], { stdio: ["ignore", "ignore", process.env.DEBUG ? "inherit" : "ignore", "pipe", "pipe"] });
 const exited = once(child, "exit");
+// Bound each test operation independently of the extension's credential lifetime.
+const stepTimeout = 15_000;
 let nextId = 0;
 let pending = "";
 let body = "";
@@ -41,7 +43,7 @@ const calls = new Map();
 function send(method, params = {}, sessionId) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
-    const timer = setTimeout(() => reject(Error("Chrome timeout: " + method)), 8000);
+    const timer = setTimeout(() => reject(Error("Chrome timeout: " + method)), stepTimeout);
     calls.set(id, message => {
       clearTimeout(timer);
       if (message.error) reject(Error(method + " " + message.error.message));
@@ -68,9 +70,8 @@ child.stdio[4].on("data", chunk => {
     }
   }
 });
-const startupTimeout = 15_000;
-async function eventually(predicate, reason, timeout = 3000) {
-  const deadline = performance.now() + timeout;
+async function eventually(predicate, reason) {
+  const deadline = performance.now() + stepTimeout;
   while (performance.now() < deadline) {
     const result = await predicate();
     if (result) return result;
@@ -83,7 +84,7 @@ async function findTarget(type, url) {
   return eventually(async () => {
     const { targetInfos } = await send("Target.getTargets", { filter: [{ type }] });
     return targetInfos.find(t => t.url === url);
-  }, `No ${type} for ${url}`, startupTimeout);
+  }, `No ${type} for ${url}`);
 }
 
 try {
@@ -106,7 +107,7 @@ try {
   const debug = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
   const inWorker = expression => evaluate(expression, debug.sessionId);
   await eventually(() => inWorker("globalThis.chrome?.action?.onClicked?.hasListeners()"),
-    "Drawbridge did not register its action listener", startupTimeout);
+    "Drawbridge did not register its action listener");
   const lastFocused = () => inWorker("chrome.windows.getLastFocused()");
   let counter = 0;
   const pair = '<input name="user" autocomplete="username"><input type="password">';
@@ -133,10 +134,20 @@ try {
   const click = () => send("Extensions.triggerAction", { id, targetId: tab.targetId });
   async function request(scenario) {
     await click();
-    await eventually(() => existsSync(launch), "Native fixture did not launch for " + scenario,
-      startupTimeout);
-    await eventually(() => existsSync(marker), "Native fixture did not validate request for " + scenario,
-      startupTimeout);
+    await eventually(() => existsSync(launch), "Native fixture did not launch for " + scenario);
+    await eventually(() => existsSync(marker), "Native fixture did not validate request for " + scenario);
+  }
+  async function settled(scenario) {
+    await eventually(() => inWorker("!busy"), "Extension still waiting for " + scenario);
+  }
+  async function respond(scenario, command) {
+    // Publish the whole command at once. Only the fixture removes it, so a host
+    // that exits during a window switch cannot masquerade as a rejected fill.
+    writeFileSync(release + ".tmp", command);
+    renameSync(release + ".tmp", release);
+    await eventually(() => !existsSync(release), "Native fixture did not accept " + scenario);
+    await settled(scenario);
+    for (const file of [marker, launch]) rmSync(file);
   }
   // Observe the idle page with the worker already listening.
   await delay(250);
@@ -145,16 +156,10 @@ try {
   await request("first fill");
   const caller = readFileSync(marker, "utf8");
   if (!process.env.CHROME_BIN) assert.equal(caller, "chrome");
-  writeFileSync(release, "send");
-  await eventually(async () => (await values())[1] === "fixture-only!", "No fill");
+  await respond("first fill", "send");
   assert.deepEqual(await values(), ["dev@example.test", "fixture-only!"]);
   assert.deepEqual(await evaluate("events"), ["input", "change", "input", "change"]);
   console.log("PASS action-only Chrome → native framing → isolated top-frame fill (" + caller + ")");
-  async function settled() {
-    await eventually(() => inWorker("!busy"), "Extension still waiting");
-    for (const file of [marker, release, launch]) rmSync(file, { force: true });
-  }
-  await settled();
 
   const denied = [
     ["cancel", null, "cancel"],
@@ -182,8 +187,7 @@ try {
     await load();
     await request(name);
     const other = await action?.();
-    writeFileSync(release, command);
-    await settled();
+    await respond(name, command);
     assert.deepEqual(await evaluate("events"), [], name);
     assert.deepEqual(await values(), [name === "conflicting username" ? "other" : "", ""], name);
     if (name === "inactive tab" || name === "unfocused window") {
@@ -217,7 +221,7 @@ try {
     await eventually(async () => existsSync(launch) || await badge() === "!",
       "No preflight rejection for " + name);
     assert(!existsSync(launch), "Host launched for " + name);
-    await settled();
+    await settled(name);
     assert.deepEqual(await evaluate("events"), [], name);
     console.log("PASS no vault request for " + name);
   }
