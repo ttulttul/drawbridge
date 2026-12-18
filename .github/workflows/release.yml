@@ -12,9 +12,9 @@ on:
 permissions:
   contents: read
 
+# One release at a time. A newer pending run replaces an older one.
 concurrency:
   group: drawbridge-release
-  queue: max
 
 jobs:
   release:

@@ -13,9 +13,6 @@ jobs:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    concurrency:
-      group: drawbridge-version-main
-      queue: max
     steps:
       # Only run the trusted main branch with write access, including for fork PRs.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
