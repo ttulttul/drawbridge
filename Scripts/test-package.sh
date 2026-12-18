@@ -24,6 +24,11 @@ codesign -dv --verbose=4 "$app" 2>&1 | grep -E 'flags=.*runtime'
 origin="$(plutil -extract allowed_origins.0 raw "$host")"
 [[ "$origin" == chrome-extension://bhiijimlglfgfnpfmmdfillcfchomkjc/ ]]
 diff -r Extension "$root/Extension"
+version="$(plutil -extract version raw -expect string "$root/Extension/manifest.json")"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    [[ "$(plutil -extract "$key" raw -expect string "$app/Contents/Info.plist")" == "$version" ]]
+done
+echo "PASS matching app and extension versions ($version)"
 [[ -x "$bin" && -x "$root/Uninstall.command" ]]
 if "$bin" "$origin" </dev/null >"$tmp/output" 2>"$tmp/errors"; then
     echo "Host accepted a non-Chrome parent." >&2

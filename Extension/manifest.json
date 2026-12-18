@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Drawbridge",
   "description": "Fill one login with Touch ID when you ask. Requires the Drawbridge macOS app and 1Password.",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv/mGQ3aBnnQwK63zGosSvzXMv0cLw/3wkLu3MpXzB204YuGTc6hqiw6cV+q2fIDAKlPqGnXe0ICr3vnC3SODBwP0rVBCcVHjujB387s1ZOwt+axGp74e78eLAfcu4SUL/vPQqNskDd7hS4yosoiS4nqTjxJdw48DOhIvG/7hw3L6duWp3CEqeN5ko/lmRTh6AD3HIfsN9rCq2xdln591fPdcnPFvMGdyTLr7jxklg954Oa8k5QJOthKTF0EvsuA2neccyOy0yb/uqhzH9NyvlV5Atq7dc9W1zHpz0FJkZwUwnU7aXpVKaf3Sey3RDpn3NdtbQW2NYJmRhEsT0yhNxQIDAQAB",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],

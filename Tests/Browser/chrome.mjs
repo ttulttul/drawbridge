@@ -15,13 +15,14 @@ const launch = join(root, "launch");
 const marker = join(root, "request");
 const release = join(root, "release");
 const id = "bhiijimlglfgfnpfmmdfillcfchomkjc";
+const extensionOrigin = `chrome-extension://${id}`;
 const profile = join(root, "profile");
 const hosts = join(profile, "NativeMessagingHosts");
 const name = "io.github.ttulttul.drawbridge";
 mkdirSync(hosts, { recursive: true });
 writeFileSync(join(hosts, name + ".json"), JSON.stringify({
   name, description: "Synthetic browser test", path: host, type: "stdio",
-  allowed_origins: [`chrome-extension://${id}/`],
+  allowed_origins: [extensionOrigin + "/"],
 }));
 execFileSync("swiftc", ["-swift-version", "6", "-parse-as-library", "-package-name", "DrawbridgeTest",
   ...["Origin", "Protocol", "Trust"].map(f => "Sources/DrawbridgeCore/" + f + ".swift"),
@@ -40,6 +41,7 @@ let nextId = 0;
 let pending = "";
 let body = "";
 const calls = new Map();
+const inspectedFrames = new Set();
 function send(method, params = {}, sessionId) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
@@ -61,6 +63,11 @@ child.stdio[4].on("data", chunk => {
     if (id) {
       calls.get(id)?.({ result, error });
       calls.delete(id);
+    } else if (method === "Runtime.executionContextCreated") {
+      const { origin, auxData } = params.context;
+      if (origin === extensionOrigin && auxData?.type === "isolated") {
+        inspectedFrames.add(auxData.frameId);
+      }
     } else if (method === "Fetch.requestPaused") {
       send("Fetch.fulfillRequest", {
         requestId: params.requestId, responseCode: 200,
@@ -98,12 +105,13 @@ try {
     assert(!response.exceptionDetails, response.exceptionDetails?.text);
     return response.result.value;
   };
+  await page("Runtime.enable");
   await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   const extension = await send("Extensions.loadUnpacked", { path: resolve("Extension") });
   assert.equal(extension.id, id);
   // loadUnpacked can return before Chrome registers the action listener. A click
   // sent during startup can be lost, and retrying it would test a second invocation.
-  const worker = await findTarget("service_worker", `chrome-extension://${id}/background.js`);
+  const worker = await findTarget("service_worker", extensionOrigin + "/background.js");
   const debug = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
   const inWorker = expression => evaluate(expression, debug.sessionId);
   await eventually(() => inWorker("globalThis.chrome?.action?.onClicked?.hasListeners()"),
@@ -117,7 +125,8 @@ try {
       <script>window.events = []; for (let event of ["input", "change", "submit"]) {
         document.addEventListener(event, e => { e.preventDefault(); events.push(e.type) });
       }</script>`;
-    await page("Page.navigate", { url });
+    inspectedFrames.clear();
+    const { frameId } = await page("Page.navigate", { url });
     await eventually(() => evaluate(
       `location.href === "${url}" && document.readyState === "complete" && !!window.events`
     ), "Page did not finish loading " + url);
@@ -126,19 +135,16 @@ try {
     }
     await eventually(async () => await evaluate("document.hasFocus()") && (await lastFocused()).focused,
       "Test page or window is unfocused");
+    return frameId;
   }
   const values = () => evaluate("Array.from(document.querySelectorAll('input'), f => f.value)");
   await load();
   const tab = await findTarget("tab", await evaluate("location.href"));
-  const [active] = await inWorker("chrome.tabs.query({ active: true, lastFocusedWindow: true })");
   const click = () => send("Extensions.triggerAction", { id, targetId: tab.targetId });
   async function request(scenario) {
     await click();
     await eventually(() => existsSync(launch), "Native fixture did not launch for " + scenario);
     await eventually(() => existsSync(marker), "Native fixture did not validate request for " + scenario);
-  }
-  async function settled(scenario) {
-    await eventually(() => inWorker("!busy"), "Extension still waiting for " + scenario);
   }
   async function respond(scenario, command) {
     // Publish the whole command at once. Only the fixture removes it, so a host
@@ -146,18 +152,22 @@ try {
     writeFileSync(release + ".tmp", command);
     renameSync(release + ".tmp", release);
     await eventually(() => !existsSync(release), "Native fixture did not accept " + scenario);
-    await settled(scenario);
+    await eventually(() => inWorker("!busy"), "Extension still waiting for " + scenario);
     for (const file of [marker, launch]) rmSync(file);
   }
   // Observe the idle page with the worker already listening.
   await delay(250);
+  assert.equal(inspectedFrames.size, 0, "Page visit injected an extension script");
   assert.equal(await inWorker("busy"), false, "Page visit started a fill");
   assert(!existsSync(launch), "Page visit ran native messaging");
   await request("first fill");
   const caller = readFileSync(marker, "utf8");
   if (!process.env.CHROME_BIN) assert.equal(caller, "chrome");
+  const started = performance.now();
   await respond("first fill", "send");
-  assert.deepEqual(await values(), ["dev@example.test", "fixture-only!"]);
+  const elapsed = Math.round(performance.now() - started);
+  assert.deepEqual(await values(), ["dev@example.test", "fixture-only!"],
+    `First fill failed after ${elapsed} ms from fixture release to worker completion`);
   assert.deepEqual(await evaluate("events"), ["input", "change", "input", "change"]);
   console.log("PASS action-only Chrome → native framing → isolated top-frame fill (" + caller + ")");
 
@@ -212,16 +222,17 @@ try {
     ["unrelated input", '<input name="query"><input type="password">'],
     ["cross-origin submit", pair + '<button formaction="https://other.example.test">Go</button>'],
   ];
-  const badge = () => inWorker(`chrome.action.getBadgeText({ tabId: ${active.id} })`);
   for (const [name, html] of blocked) {
-    await load(html);
-    await eventually(async () => await badge() === "", "Stale badge before " + name);
+    const frame = await load(html);
+    assert.equal(inspectedFrames.size, 0, "Passive injection for " + name);
     await click();
-    // Require positive evidence that the action ran before asserting no host launch.
-    await eventually(async () => existsSync(launch) || await badge() === "!",
-      "No preflight rejection for " + name);
+    // The isolated world is created on first inspection of this document.
+    // Its creation remains observable even after the toolbar badge clears.
+    await eventually(async () => existsSync(launch) ||
+      (inspectedFrames.has(frame) && await inWorker("!busy")),
+      "No completed top-level inspection for " + name);
     assert(!existsSync(launch), "Host launched for " + name);
-    await settled(name);
+    assert.equal(inspectedFrames.size, 1, "Inspected a subframe for " + name);
     assert.deepEqual(await evaluate("events"), [], name);
     console.log("PASS no vault request for " + name);
   }
