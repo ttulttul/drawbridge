@@ -1,0 +1,6 @@
+{
+  "name": "io.github.ttulttul.drawbridge",
+  "description": "Drawbridge for Google Chrome",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://bhiijimlglfgfnpfmmdfillcfchomkjc/"]
+}
