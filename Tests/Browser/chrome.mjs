@@ -68,29 +68,46 @@ child.stdio[4].on("data", chunk => {
     }
   }
 });
-async function eventually(predicate, reason) {
-  for (let i = 0; i < 150; i++) {
-    if (await predicate()) return;
+const startupTimeout = 15_000;
+async function eventually(predicate, reason, timeout = 3000) {
+  const deadline = performance.now() + timeout;
+  while (performance.now() < deadline) {
+    const result = await predicate();
+    if (result) return result;
     await delay(20);
   }
   throw Error(reason);
 }
 
+async function findTarget(type, url) {
+  return eventually(async () => {
+    const { targetInfos } = await send("Target.getTargets", { filter: [{ type }] });
+    return targetInfos.find(t => t.url === url);
+  }, `No ${type} for ${url}`, startupTimeout);
+}
+
 try {
-  const { targetInfos } = await send("Target.getTargets");
-  const { targetId } = targetInfos.find(t => t.type === "page");
+  const { targetId } = await findTarget("page", "about:blank");
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
-  const evaluate = async expression => {
-    const response = await page("Runtime.evaluate", { expression, returnByValue: true });
+  const evaluate = async (expression, session = sessionId) => {
+    const response = await send("Runtime.evaluate", {
+      expression, returnByValue: true, awaitPromise: true,
+    }, session);
     assert(!response.exceptionDetails, response.exceptionDetails?.text);
     return response.result.value;
   };
   await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   const extension = await send("Extensions.loadUnpacked", { path: resolve("Extension") });
   assert.equal(extension.id, id);
-  const tabs = await send("Target.getTargets", { filter: [{ type: "tab" }] });
-  const click = () => send("Extensions.triggerAction", { id, targetId: tabs.targetInfos[0].targetId });
+  // loadUnpacked can return before Chrome registers the action listener. A click
+  // sent during startup can be lost, and retrying it would test a second invocation.
+  const worker = await findTarget("service_worker", `chrome-extension://${id}/background.js`);
+  const debug = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
+  const inWorker = expression => evaluate(expression, debug.sessionId);
+  await eventually(() => inWorker("globalThis.chrome?.action?.onClicked?.hasListeners()"),
+    "Drawbridge did not register its action listener", startupTimeout);
+  const lastFocused = () => inWorker("chrome.windows.getLastFocused()");
   let counter = 0;
   const pair = '<input name="user" autocomplete="username"><input type="password">';
   async function load(content = pair, origin = "https://login.example.test") {
@@ -100,18 +117,32 @@ try {
         document.addEventListener(event, e => { e.preventDefault(); events.push(e.type) });
       }</script>`;
     await page("Page.navigate", { url });
-    await eventually(() => evaluate(`location.href === "${url}" && !!window.events`), "page load");
+    await eventually(() => evaluate(
+      `location.href === "${url}" && document.readyState === "complete" && !!window.events`
+    ), "Page did not finish loading " + url);
     for (const type of ["mousePressed", "mouseReleased"]) {
       await page("Input.dispatchMouseEvent", { type, x: 25, y: 15, button: "left", clickCount: 1 });
     }
-    assert(await evaluate("document.hasFocus()"), "Test page is unfocused");
+    await eventually(async () => await evaluate("document.hasFocus()") && (await lastFocused()).focused,
+      "Test page or window is unfocused");
   }
   const values = () => evaluate("Array.from(document.querySelectorAll('input'), f => f.value)");
   await load();
+  const tab = await findTarget("tab", await evaluate("location.href"));
+  const [active] = await inWorker("chrome.tabs.query({ active: true, lastFocusedWindow: true })");
+  const click = () => send("Extensions.triggerAction", { id, targetId: tab.targetId });
+  async function request(scenario) {
+    await click();
+    await eventually(() => existsSync(launch), "Native fixture did not launch for " + scenario,
+      startupTimeout);
+    await eventually(() => existsSync(marker), "Native fixture did not validate request for " + scenario,
+      startupTimeout);
+  }
+  // Observe the idle page with the worker already listening.
   await delay(250);
+  assert.equal(await inWorker("busy"), false, "Page visit started a fill");
   assert(!existsSync(launch), "Page visit ran native messaging");
-  await click();
-  await eventually(() => existsSync(marker), "No message from extension");
+  await request("first fill");
   const caller = readFileSync(marker, "utf8");
   if (!process.env.CHROME_BIN) assert.equal(caller, "chrome");
   writeFileSync(release, "send");
@@ -119,20 +150,8 @@ try {
   assert.deepEqual(await values(), ["dev@example.test", "fixture-only!"]);
   assert.deepEqual(await evaluate("events"), ["input", "change", "input", "change"]);
   console.log("PASS action-only Chrome → native framing → isolated top-frame fill (" + caller + ")");
-  const { targetInfos: workers } = await send("Target.getTargets");
-  const worker = workers.find(t => t.type === "service_worker" && t.url.includes(id));
-  const debug = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
-  async function lastFocusedID() {
-    const { result } = await send("Runtime.evaluate", {
-      expression: "chrome.windows.getLastFocused()", awaitPromise: true, returnByValue: true,
-    }, debug.sessionId);
-    return result.value.id;
-  }
   async function settled() {
-    await eventually(async () => {
-      const { result } = await send("Runtime.evaluate", { expression: "!busy" }, debug.sessionId);
-      return result.value;
-    }, "Extension still waiting");
+    await eventually(() => inWorker("!busy"), "Extension still waiting");
     for (const file of [marker, release, launch]) rmSync(file, { force: true });
   }
   await settled();
@@ -152,17 +171,16 @@ try {
       return next.targetId;
     }],
     ["unfocused window", async () => {
-      const initial = await lastFocusedID();
+      const initial = await lastFocused();
       const next = await send("Target.createTarget", { url: "about:blank", newWindow: true });
       await send("Target.activateTarget", { targetId: next.targetId });
-      await eventually(async () => await lastFocusedID() !== initial, "Window did not change");
+      await eventually(async () => (await lastFocused()).id !== initial.id, "Window did not change");
       return next.targetId;
     }],
   ];
   for (const [name, action, command = "send"] of denied) {
     await load();
-    await click();
-    await eventually(() => existsSync(marker), "No request in " + name);
+    await request(name);
     const other = await action?.();
     writeFileSync(release, command);
     await settled();
@@ -190,10 +208,14 @@ try {
     ["unrelated input", '<input name="query"><input type="password">'],
     ["cross-origin submit", pair + '<button formaction="https://other.example.test">Go</button>'],
   ];
+  const badge = () => inWorker(`chrome.action.getBadgeText({ tabId: ${active.id} })`);
   for (const [name, html] of blocked) {
     await load(html);
+    await eventually(async () => await badge() === "", "Stale badge before " + name);
     await click();
-    await delay(80);
+    // Require positive evidence that the action ran before asserting no host launch.
+    await eventually(async () => existsSync(launch) || await badge() === "!",
+      "No preflight rejection for " + name);
     assert(!existsSync(launch), "Host launched for " + name);
     await settled();
     assert.deepEqual(await evaluate("events"), [], name);
