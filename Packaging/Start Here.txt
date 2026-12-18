@@ -1,0 +1,26 @@
+Drawbridge for macOS 14 or newer
+
+This build is for local testing. Use a throwaway Login for your first test.
+You need Chrome Stable, Touch ID, 1Password for Mac and 1Password CLI 2.
+The CLI must be installed at /opt/homebrew/bin/op or /usr/local/bin/op.
+
+1. In 1Password, open Settings → Developer and enable “Integrate with 1Password CLI”.
+2. Run Install.command from this folder. Do not launch the app by hand.
+3. Open chrome://extensions in Chrome. Turn on Developer mode. Choose Load unpacked.
+   Press Command-Shift-G in the folder chooser and paste this path.
+
+   ~/Library/Application Support/Drawbridge/Extension
+
+   Check that Chrome shows the ID bhiijimlglfgfnpfmmdfillcfchomkjc.
+4. Visit a saved HTTPS website with a visible username and password. Click the page,
+   then press Command-Shift-L or click the extension icon. Check the complete
+   destination. Select the login and use Touch ID. Drawbridge never presses Submit.
+   1Password may ask you to approve CLI access separately.
+
+If the shortcut is taken, assign another at chrome://extensions/shortcuts.
+The toolbar shows ! briefly if the form or host is unavailable. Drawbridge refuses
+iframes, insecure sites, confusing forms and changed documents. It never falls
+back to clipboard copying. You can cancel the picker with Escape.
+
+Run Uninstall.command and remove the extension to undo the installation.
+This tool does not change Chrome's built-in password manager or other extensions.
