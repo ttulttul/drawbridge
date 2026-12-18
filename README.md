@@ -73,7 +73,7 @@ Chrome Stable supporting the DevTools Extensions domain. No package downloads ar
 | `make build` | Compile the native host for development |
 | `make preview` | Open a separate SwiftUI demo with synthetic data and no vault access |
 | `make snapshots` | Capture the AppKit picker in light and dark mode and two other states |
-| `make test` | Run Swift, extension and AppKit checks |
+| `make test` | Run version, Swift, extension and AppKit checks |
 | `make test-browser` | Test Chrome and native messaging in an isolated temporary profile |
 | `make package` | Build the hardened app, installer, ZIP and SHA-256 checksum in `dist/` |
 | `make verify` | Run all tests, build the ZIP and test install, update and removal in a temporary home |
@@ -93,6 +93,28 @@ make package OP_ACCOUNT_ID='<account-id>' SIGN_IDENTITY='Developer ID Applicatio
 
 Omit either setting when unnecessary. The package script only signs the app. Public distribution
 also needs a reviewed extension distribution channel and macOS release signing and notarization.
+
+## Versioning
+
+Drawbridge starts at `0.1.0`. Run `make version` to read the current version from the
+[Chrome manifest](Extension/manifest.json). Packaging copies it into both macOS bundle
+version fields before signing.
+
+For an ordinary PR, leave the version alone. After the PR merges into `main`, GitHub Actions
+commits the next patch version, for example `0.1.9` → `0.1.10`. Extra commits, re-running the
+workflow and closing an unmerged PR do not consume another version.
+
+For a larger change, run one of these commands on the PR branch and commit the manifest
+alongside the change. The merge keeps the chosen version at patch zero.
+
+| Command | Example |
+| --- | --- |
+| `make bump-minor` | `0.1.9` → `0.2.0` |
+| `make bump-major` | `0.1.9` → `1.0.0` |
+
+The [version workflow](.github/workflows/version.yml) needs permission to push to `main`.
+If a push fails, rerun that merged PR's workflow. Each automated version commit records
+the merge it counted. Run `make test-version` to exercise these rules in temporary repositories.
 
 ## If nothing fills
 

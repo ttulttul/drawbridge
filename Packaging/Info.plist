@@ -7,8 +7,7 @@
     <key>CFBundleDisplayName</key><string>Drawbridge</string>
     <key>CFBundleExecutable</key><string>Drawbridge</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <!-- package.sh sets both bundle versions from the Chrome manifest before signing. -->
     <key>CFBundleIconFile</key><string>Drawbridge.icns</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>

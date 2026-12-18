@@ -1,5 +1,5 @@
-.PHONY: build package install uninstall test test-swift test-extension test-browser \
-	test-ui test-package verify preview snapshots
+.PHONY: build package install uninstall version bump-major bump-minor test test-version \
+	test-swift test-extension test-browser test-ui test-package verify preview snapshots
 
 build:
 	swift build --product Drawbridge
@@ -13,7 +13,16 @@ install: package
 uninstall:
 	./Packaging/Uninstall.command
 
-test: test-swift test-extension test-ui
+version:
+	node Scripts/version.mjs check
+
+bump-major bump-minor:
+	node Scripts/version.mjs $@
+
+test: test-version test-swift test-extension test-ui
+
+test-version: version
+	node --test Tests/Version/*.test.mjs
 
 test-swift:
 	./Scripts/test-swift.sh

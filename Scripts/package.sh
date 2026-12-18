@@ -20,11 +20,14 @@ icons="$stage/Drawbridge.iconset"
 mkdir -p "$resources/Extension" "$app/Contents/MacOS" "$icons"
 install -m 755 "$bin/Drawbridge" "$app/Contents/MacOS/"
 cp Packaging/Info.plist "$app/Contents/"
+cp Extension/{icon-{16,32,48,128}.png,manifest.json,background.js} "$resources/Extension/"
+version="$(plutil -extract version raw -expect string "$resources/Extension/manifest.json")"
+plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 if [[ -n "$account" ]]; then
     plutil -insert OPAccountID -string "$account" "$app/Contents/Info.plist"
 fi
 cp Packaging/NativeHost.json "$resources/"
-cp Extension/{icon-{16,32,48,128}.png,manifest.json,background.js} "$resources/Extension/"
 
 swift run PickerPreview --icons "$stage/icons"
 for size in 16 32 128 256 512; do
@@ -43,4 +46,4 @@ rm -rf "dist/Drawbridge"
 mv "$folder" dist/
 mv -f "$stage/Drawbridge.zip" dist/
 (cd dist && shasum -a 256 Drawbridge.zip > Drawbridge.zip.sha256)
-echo "Built $PWD/dist/Drawbridge.zip"
+echo "Built Drawbridge $version at $PWD/dist/Drawbridge.zip"
